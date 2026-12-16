@@ -8,42 +8,37 @@ SOPS-nix. It does not decrypt SOPS files itself and never writes credentials to
 
 Git invokes the helper with `get`, `store`, or `erase`:
 
-- `get` reads the request from standard input, selects an exact HTTPS host from
-  the account mapping, reads that account's SOPS-nix secret file, and returns
-  `username` and `password` fields to Git.
+- `get` reads the request from standard input and, for HTTPS with a host,
+  returns the configured SOPS-nix secret as `password`. Git supplies `username`
+  from its normal credential configuration.
 - `store` and `erase` consume their request and exit successfully without
   modifying anything. SOPS remains the source of truth; rotate or revoke a token
   by updating the encrypted SOPS file and activating the configuration.
-- Unknown hosts and empty secrets return no credentials.
+- Empty secrets return no credentials.
 
 The helper never writes credential values to its logs. Secret contents are read
-only for a matching `get` request and are sent to Git over the credential helper
-protocol's standard output.
+only for HTTPS `get` requests with a host and are sent to Git over the credential
+helper protocol's standard output.
 
-## Account mapping
+## Git configuration
 
-The helper reads a non-secret, tab-separated file from
-`${XDG_CONFIG_HOME:-$HOME/.config}/git-credential-sops/accounts.tsv`. Each
-non-empty line has these three fields:
-
-```text
-host<TAB>username<TAB>absolute-secret-file-path
-```
-
-For example, using fake values only:
+Configure the helper and secret name for a credential URL. Git's URL matching
+selects this section for the host, and Git appends the operation (`get`,
+`store`, or `erase`) after the configured helper arguments:
 
 ```text
-github.com<TAB>example-user<TAB>/home/example/.config/sops-nix/secrets/git-github-token
-gitlab.example.com<TAB>example-user<TAB>/home/example/.config/sops-nix/secrets/git-gitlab-token
+[credential "https://github.com"]
+    username = example-user
+    helper = sops --secret=git-github-token
 ```
 
-The NixOS/Home Manager configuration should generate these paths from
-`config.sops.secrets.<name>.path`; do not hard-code the runtime directory ID.
-Each SOPS secret file contains only the corresponding raw token. Usernames and
-host mappings are non-secret configuration.
+The `sops` helper name resolves to `git-credential-sops` in `PATH`. `username` is
+Git's standard credential option; `--secret=NAME` tells this helper which
+decrypted secret to read. The secret file is
+`${XDG_CONFIG_HOME:-$HOME/.config}/sops-nix/secrets/NAME`, so configure only its
+filename, not an absolute path. The name must be a single filename, not a path.
 
-`GIT_CREDENTIAL_SOPS_CONFIG` can override the default mapping-file path, which
-is useful for tests and standalone installations.
+Each SOPS secret file contains only the corresponding raw token.
 
 ## Build and test
 

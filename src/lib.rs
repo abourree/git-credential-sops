@@ -1,23 +1,18 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, PartialEq, Eq)]
-struct Account {
-    host: String,
-    username: String,
-    secret_file: PathBuf,
-}
+use std::path::PathBuf;
 
 pub fn run() -> Result<(), String> {
-    let action = env::args()
-        .nth(1)
-        .ok_or_else(|| "expected one of: get, store, erase".to_owned())?;
+    let (action, secret_name) = parse_args()?;
 
     match action.as_str() {
-        "get" => get_credentials(&mut io::stdin().lock(), &mut io::stdout().lock()),
+        "get" => get_credentials(
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+            secret_name.as_deref(),
+        ),
         "store" | "erase" => {
             // SOPS is the source of truth. Git's notifications must not write
             // credentials into the encrypted secret paths or another file.
@@ -29,7 +24,33 @@ pub fn run() -> Result<(), String> {
     }
 }
 
-fn get_credentials(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), String> {
+fn parse_args() -> Result<(String, Option<String>), String> {
+    let mut action = None;
+    let mut secret_name = None;
+
+    for arg in env::args().skip(1) {
+        if let Some(name) = arg.strip_prefix("--secret=") {
+            if secret_name.replace(name.to_owned()).is_some() {
+                return Err("--secret may only be specified once".to_owned());
+            }
+        } else if matches!(arg.as_str(), "get" | "store" | "erase") {
+            if action.replace(arg).is_some() {
+                return Err("expected one operation: get, store, or erase".to_owned());
+            }
+        } else {
+            return Err("expected --secret=NAME followed by get, store, or erase".to_owned());
+        }
+    }
+
+    let action = action.ok_or_else(|| "expected one of: get, store, erase".to_owned())?;
+    Ok((action, secret_name))
+}
+
+fn get_credentials(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    secret_name: Option<&str>,
+) -> Result<(), String> {
     let request =
         read_request(input).map_err(|_| "could not read credential request".to_owned())?;
 
@@ -40,23 +61,18 @@ fn get_credentials(input: &mut impl BufRead, output: &mut impl Write) -> Result<
         return Ok(());
     }
 
-    let Some(host) = request.get("host") else {
+    if request.get("host").is_none_or(|host| host.is_empty()) {
         return Ok(());
-    };
+    }
 
-    let config_path = config_path()?;
-    let accounts = read_accounts(&config_path)?;
-    let Some(account) = accounts
-        .iter()
-        .find(|account| account.host.eq_ignore_ascii_case(host))
-    else {
-        return Ok(());
-    };
+    let secret_name =
+        secret_name.ok_or_else(|| "missing required --secret=NAME helper option".to_owned())?;
+    let secret_file = secret_path(secret_name)?;
 
-    let secret = fs::read_to_string(&account.secret_file).map_err(|_| {
+    let secret = fs::read_to_string(&secret_file).map_err(|_| {
         format!(
-            "could not read the configured secret for host {}",
-            account.host
+            "could not read configured secret at {}",
+            secret_file.display()
         )
     })?;
     let password = secret.trim_end_matches(['\r', '\n']);
@@ -66,17 +82,26 @@ fn get_credentials(input: &mut impl BufRead, output: &mut impl Write) -> Result<
     if password.is_empty() {
         return Ok(());
     }
-    if password.contains(['\r', '\n']) || account.username.contains(['\r', '\n']) {
-        return Err(format!(
-            "credential for host {} contains a line break",
-            account.host
-        ));
+    if password.contains(['\r', '\n']) {
+        return Err("configured secret contains a line break".to_owned());
     }
 
-    writeln!(output, "username={}", account.username)
-        .and_then(|_| writeln!(output, "password={password}"))
+    writeln!(output, "password={password}")
         .and_then(|_| writeln!(output))
         .map_err(|_| "could not write credential response".to_owned())
+}
+
+fn secret_path(name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\r', '\n']) {
+        return Err("secret name must be a single file name".to_owned());
+    }
+
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+
+    Ok(config_home.join("sops-nix/secrets").join(name))
 }
 
 fn read_request(input: &mut impl BufRead) -> io::Result<HashMap<String, String>> {
@@ -95,66 +120,4 @@ fn read_request(input: &mut impl BufRead) -> io::Result<HashMap<String, String>>
     }
 
     Ok(fields)
-}
-
-fn config_path() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("GIT_CREDENTIAL_SOPS_CONFIG") {
-        return Ok(PathBuf::from(path));
-    }
-
-    let config_home = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .ok_or_else(|| {
-            "neither GIT_CREDENTIAL_SOPS_CONFIG, XDG_CONFIG_HOME nor HOME is set".to_owned()
-        })?;
-
-    Ok(config_home.join("git-credential-sops/accounts.tsv"))
-}
-
-fn read_accounts(path: &Path) -> Result<Vec<Account>, String> {
-    let contents = fs::read_to_string(path)
-        .map_err(|_| format!("could not read account mapping at {}", path.display()))?;
-    let mut accounts = Vec::new();
-    let mut hosts = HashSet::new();
-
-    for (index, line) in contents.lines().enumerate() {
-        let line = line.trim_end_matches('\r');
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        let mut fields = line.splitn(3, '\t');
-        let host = fields.next().unwrap_or_default();
-        let username = fields.next().unwrap_or_default();
-        let secret_file = fields.next().unwrap_or_default();
-
-        if host.is_empty()
-            || username.is_empty()
-            || secret_file.is_empty()
-            || host.contains(['\r', '\n'])
-            || username.contains(['\r', '\n'])
-        {
-            return Err(format!(
-                "invalid account mapping at {}:{} (expected host<TAB>username<TAB>secret-file)",
-                path.display(),
-                index + 1
-            ));
-        }
-        if !hosts.insert(host.to_ascii_lowercase()) {
-            return Err(format!(
-                "duplicate account mapping for host {host} at {}:{}",
-                path.display(),
-                index + 1
-            ));
-        }
-
-        accounts.push(Account {
-            host: host.to_owned(),
-            username: username.to_owned(),
-            secret_file: PathBuf::from(secret_file),
-        });
-    }
-
-    Ok(accounts)
 }

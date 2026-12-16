@@ -31,11 +31,16 @@ impl Drop for TestDir {
     }
 }
 
-fn run_helper(action: &str, config: &Path, input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"))
+fn run_helper(action: &str, config_home: &Path, secret_name: Option<&str>, input: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"));
+    if let Some(secret_name) = secret_name {
+        command.arg(format!("--secret={secret_name}"));
+    }
+
+    let mut child = command
         .arg(action)
-        .env("GIT_CREDENTIAL_SOPS_CONFIG", config)
-        .env_remove("XDG_CONFIG_HOME")
+        .env("XDG_CONFIG_HOME", config_home)
+        .env_remove("HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -53,73 +58,65 @@ fn run_helper(action: &str, config: &Path, input: &str) -> Output {
         .expect("wait for credential helper")
 }
 
-fn write_account_mapping(dir: &Path, host: &str, username: &str, secret_file: &Path) -> PathBuf {
-    let config = dir.join("accounts.tsv");
-    fs::write(
-        &config,
-        format!("{host}\t{username}\t{}\n", secret_file.display()),
-    )
-    .expect("write account mapping");
-    config
+fn write_secret(config_home: &Path, name: &str, contents: &str) -> PathBuf {
+    let secret = config_home.join("sops-nix/secrets").join(name);
+    fs::create_dir_all(secret.parent().expect("secret parent directory"))
+        .expect("create secret directory");
+    fs::write(&secret, contents).expect("write fake secret");
+    secret
 }
 
 #[test]
-fn get_returns_the_secret_for_the_matching_https_host() {
+fn get_returns_the_secret_for_an_https_request() {
     let dir = TestDir::new();
-    let secret = dir.path().join("github-token");
-    fs::write(&secret, "test-token-123\n").expect("write fake secret");
-    let config = write_account_mapping(dir.path(), "github.com", "test-user", &secret);
+    write_secret(dir.path(), "github-token", "test-token-123\n");
 
     let output = run_helper(
         "get",
-        &config,
-        "protocol=https\nhost=github.com\npath=owner/repo.git\n\n",
+        dir.path(),
+        Some("github-token"),
+        "protocol=https\nhost=github.com\nusername=test-user\npath=owner/repo.git\n\n",
     );
 
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).expect("UTF-8 output"),
-        "username=test-user\npassword=test-token-123\n\n"
+        "password=test-token-123\n\n"
     );
     assert!(output.stderr.is_empty());
 }
 
 #[test]
-fn get_does_not_return_credentials_for_an_unknown_host() {
+fn get_does_not_read_a_secret_for_http_or_a_missing_host() {
     let dir = TestDir::new();
-    let secret = dir.path().join("github-token");
-    fs::write(&secret, "test-token-123\n").expect("write fake secret");
-    let config = write_account_mapping(dir.path(), "github.com", "test-user", &secret);
 
-    let output = run_helper("get", &config, "protocol=https\nhost=example.com\n\n");
+    let http = run_helper(
+        "get",
+        dir.path(),
+        Some("missing-secret"),
+        "protocol=http\nhost=github.com\n\n",
+    );
+    assert!(http.status.success());
+    assert!(http.stdout.is_empty());
 
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-}
-
-#[test]
-fn get_does_not_return_credentials_over_http() {
-    let dir = TestDir::new();
-    let secret = dir.path().join("github-token");
-    fs::write(&secret, "test-token-123\n").expect("write fake secret");
-    let config = write_account_mapping(dir.path(), "github.com", "test-user", &secret);
-
-    let output = run_helper("get", &config, "protocol=http\nhost=github.com\n\n");
-
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    let missing_host = run_helper(
+        "get",
+        dir.path(),
+        Some("missing-secret"),
+        "protocol=https\n\n",
+    );
+    assert!(missing_host.status.success());
+    assert!(missing_host.stdout.is_empty());
 }
 
 #[test]
 fn store_and_erase_never_modify_sops_secret_files() {
     let dir = TestDir::new();
-    let secret = dir.path().join("github-token");
-    fs::write(&secret, "test-token-123\n").expect("write fake secret");
-    let config = write_account_mapping(dir.path(), "github.com", "test-user", &secret);
+    let secret = write_secret(dir.path(), "github-token", "test-token-123\n");
     let request = "protocol=https\nhost=github.com\nusername=test-user\npassword=other-token\n\n";
 
     for action in ["store", "erase"] {
-        let output = run_helper(action, &config, request);
+        let output = run_helper(action, dir.path(), Some("github-token"), request);
         assert!(output.status.success());
         assert!(output.stdout.is_empty());
         assert_eq!(
@@ -132,12 +129,45 @@ fn store_and_erase_never_modify_sops_secret_files() {
 #[test]
 fn empty_sops_secret_returns_no_credentials() {
     let dir = TestDir::new();
-    let secret = dir.path().join("github-token");
-    fs::write(&secret, "\n").expect("write empty fake secret");
-    let config = write_account_mapping(dir.path(), "github.com", "test-user", &secret);
+    write_secret(dir.path(), "github-token", "\n");
 
-    let output = run_helper("get", &config, "protocol=https\nhost=github.com\n\n");
+    let output = run_helper(
+        "get",
+        dir.path(),
+        Some("github-token"),
+        "protocol=https\nhost=github.com\n\n",
+    );
 
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn secret_name_cannot_escape_the_sops_secrets_directory() {
+    let dir = TestDir::new();
+
+    let output = run_helper(
+        "get",
+        dir.path(),
+        Some("../outside-token"),
+        "protocol=https\nhost=github.com\n\n",
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("single file name"));
+}
+
+#[test]
+fn get_requires_a_secret_option_for_https_requests() {
+    let dir = TestDir::new();
+
+    let output = run_helper(
+        "get",
+        dir.path(),
+        None,
+        "protocol=https\nhost=github.com\n\n",
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--secret=NAME"));
 }
