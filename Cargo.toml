@@ -1,0 +1,7 @@
+[package]
+name = "git-credential-sops"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only Git credential helper backed by runtime SOPS secrets"
+
+[dependencies]
