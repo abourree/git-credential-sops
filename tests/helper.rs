@@ -401,3 +401,81 @@ fn go_rejects_bad_options() {
     assert!(!plain_http.status.success());
     assert!(plain_http.stdout.is_empty());
 }
+
+fn run_docker(config_home: &Path, action: &str, input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"))
+        .args([
+            "--docker",
+            "--server=registry.example.test",
+            "--username=user",
+            "--secret=docker-token",
+            action,
+        ])
+        .env("XDG_CONFIG_HOME", config_home)
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start Docker credential helper");
+    child
+        .stdin
+        .take()
+        .expect("child stdin")
+        .write_all(input.as_bytes())
+        .expect("write registry");
+    child.wait_with_output().expect("wait for helper")
+}
+
+fn stdout(output: &Output) -> &str {
+    std::str::from_utf8(&output.stdout).expect("UTF-8 output")
+}
+
+#[test]
+fn docker_get_and_list_serve_the_configured_server() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "docker-token", "fake \"pass\"\n");
+
+    let get = run_docker(dir.path(), "get", "registry.example.test\n");
+    assert!(get.status.success());
+    assert_eq!(
+        stdout(&get),
+        "{\"Secret\":\"fake \\\"pass\\\"\",\"ServerURL\":\"registry.example.test\",\"Username\":\"user\"}\n"
+    );
+
+    let list = run_docker(dir.path(), "list", "");
+    assert!(list.status.success());
+    assert_eq!(stdout(&list), "{\"registry.example.test\":\"user\"}\n");
+}
+
+#[test]
+fn docker_reports_other_servers_and_missing_secrets_as_not_found() {
+    let dir = TestDir::new();
+    let not_found = "credentials not found in native keychain\n";
+
+    let missing = run_docker(dir.path(), "get", "registry.example.test");
+    assert!(!missing.status.success());
+    assert_eq!(stdout(&missing), not_found);
+    assert_eq!(stdout(&run_docker(dir.path(), "list", "")), "{}\n");
+
+    write_secret(dir.path(), "docker-token", "fake-pass\n");
+    let other = run_docker(dir.path(), "get", "registry.example.test.evil.test");
+    assert!(!other.status.success());
+    assert_eq!(stdout(&other), not_found);
+}
+
+#[test]
+fn docker_store_and_erase_fail_without_modifying_the_secret() {
+    let dir = TestDir::new();
+    let secret = write_secret(dir.path(), "docker-token", "fake-pass\n");
+
+    for action in ["store", "erase"] {
+        let output = run_docker(dir.path(), action, "registry.example.test");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            fs::read_to_string(&secret).expect("read fake secret"),
+            "fake-pass\n"
+        );
+    }
+}

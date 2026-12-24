@@ -1,8 +1,8 @@
 [package]
 name = "git-credential-sops"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
-description = "Read-only Git credential helper, Cargo credential provider and GOAUTH command backed by runtime SOPS secrets"
+description = "Read-only Git credential helper, Cargo, GOAUTH and Docker credential helper backed by runtime SOPS secrets"
 
 [dependencies]
 serde_json = "1.0.157"

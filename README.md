@@ -1,7 +1,7 @@
 # git-credential-sops
 
-A read-only Git credential helper, Cargo credential provider and Go `GOAUTH`
-command that serves credentials from files decrypted by
+A read-only Git credential helper, Cargo credential provider, Go `GOAUTH`
+command and Docker credential helper that serves credentials from files decrypted by
 SOPS-nix. It does not decrypt SOPS files itself and never writes credentials to
 `~/.git-credentials`.
 
@@ -86,6 +86,25 @@ GOAUTH="git-credential-sops --go --url=https://proxy.example.test --username=exa
 It answers with a Basic `Authorization` header for that HTTPS URL and everything
 below it. When Go runs it again with a failing URL outside of `--url`, or when
 the secret is missing or empty, it prints nothing.
+
+## Docker credential helper
+
+With `--docker`, the binary follows the Docker credential helper protocol, which
+Podman, Skopeo and Buildah also use. That protocol passes no options, so declare
+them in a `docker-credential-NAME` wrapper found in `PATH`:
+
+```bash
+#!/bin/sh
+exec git-credential-sops --docker --server=registry.example.test \
+  --username=example-user --secret=registry-password "$@"
+```
+
+```json
+{ "credHelpers": { "registry.example.test": "NAME" } }
+```
+
+`get` and `list` only answer for `--server`. `store` and `erase` fail, so that
+`login` and `logout` do not appear to work: edit the SOPS secret instead.
 
 ## Build and test
 

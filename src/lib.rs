@@ -1,4 +1,5 @@
 mod cargo;
+mod docker;
 mod go;
 
 use std::collections::HashMap;
@@ -16,6 +17,14 @@ pub fn run() -> Result<(), String> {
         let result = go::run(env::args().skip(1), &mut io::stdout().lock());
         let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
         return result;
+    }
+
+    if env::args().skip(1).any(|arg| arg == "--docker") {
+        return docker::run(
+            env::args().skip(1),
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+        );
     }
 
     let (action, secret_name, allow_http) = parse_args()?;
