@@ -313,3 +313,91 @@ fn cargo_rejects_bad_requests_without_leaking_the_secret() {
         assert!(!lines[1].contains("fake-pass"));
     }
 }
+
+fn run_go(config_home: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "--go",
+        "--url=https://proxy.example.test/go",
+        "--username=user",
+        "--secret=go-token",
+    ];
+    args.extend_from_slice(extra);
+    Command::new(env!("CARGO_BIN_EXE_git-credential-sops"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env_remove("HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run GOAUTH command")
+}
+
+const GO_RESPONSE: &str =
+    "https://proxy.example.test/go\n\nAuthorization: Basic dXNlcjpmYWtlLXBhc3M=\n\n";
+
+#[test]
+fn go_returns_the_header_for_its_url_only() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "go-token", "fake-pass\n");
+
+    for (requested, expected) in [
+        (None, GO_RESPONSE),
+        (Some("https://proxy.example.test/go"), GO_RESPONSE),
+        (
+            Some("https://proxy.example.test/go/mod/@v/list"),
+            GO_RESPONSE,
+        ),
+        (Some("https://proxy.example.test/gopher"), ""),
+        (Some("https://proxy.example.test.evil.test/go"), ""),
+        (Some("https://other.example.test/go"), ""),
+    ] {
+        let extra: Vec<&str> = requested.into_iter().collect();
+        let output = run_go(dir.path(), &extra);
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("UTF-8 output"),
+            expected,
+            "requested={requested:?}"
+        );
+    }
+}
+
+#[test]
+fn go_stays_silent_without_a_secret() {
+    let dir = TestDir::new();
+
+    for setup in [None, Some("\n")] {
+        if let Some(contents) = setup {
+            write_secret(dir.path(), "go-token", contents);
+        }
+        let output = run_go(dir.path(), &[]);
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn go_rejects_bad_options() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "go-token", "fake-pass\n");
+
+    for extra in [["--url=https://twice.example.test"], ["unexpected"]] {
+        let output = run_go(dir.path(), &extra);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    let plain_http = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"))
+        .args([
+            "--go",
+            "--url=http://proxy.example.test",
+            "--username=user",
+            "--secret=go-token",
+        ])
+        .env("XDG_CONFIG_HOME", dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("run GOAUTH command");
+    assert!(!plain_http.status.success());
+    assert!(plain_http.stdout.is_empty());
+}

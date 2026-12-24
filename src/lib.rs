@@ -1,4 +1,5 @@
 mod cargo;
+mod go;
 
 use std::collections::HashMap;
 use std::env;
@@ -9,6 +10,12 @@ use std::path::PathBuf;
 pub fn run() -> Result<(), String> {
     if env::args().nth(1).as_deref() == Some("--cargo-plugin") {
         return cargo::run(io::stdin().lock(), &mut io::stdout().lock());
+    }
+    if env::args().skip(1).any(|arg| arg == "--go") {
+        // After a failed request Go also sends the HTTP response, which is not needed.
+        let result = go::run(env::args().skip(1), &mut io::stdout().lock());
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        return result;
     }
 
     let (action, secret_name, allow_http) = parse_args()?;
@@ -159,4 +166,56 @@ fn read_request(input: &mut impl BufRead) -> io::Result<HashMap<String, String>>
     }
 
     Ok(fields)
+}
+
+/// Value of an HTTP `Authorization` header for Basic authentication.
+pub(crate) fn basic_auth(username: &str, password: &str) -> Result<String, String> {
+    if username.contains(':') {
+        return Err("the username of Basic authentication cannot contain ':'".to_owned());
+    }
+    Ok(format!(
+        "Basic {}",
+        base64(format!("{username}:{password}").as_bytes())
+    ))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+
+    for chunk in bytes.chunks(3) {
+        let mut block = [0u8; 4];
+        block[1..=chunk.len()].copy_from_slice(chunk);
+        let value = u32::from_be_bytes(block);
+        for position in 0..4 {
+            if position <= chunk.len() {
+                let index = (value >> (18 - 6 * position)) & 0x3f;
+                encoded.push(char::from(ALPHABET[index as usize]));
+            } else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn base64_matches_the_rfc_4648_vectors() {
+        for (input, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(input.as_bytes()), expected, "input={input:?}");
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
 }

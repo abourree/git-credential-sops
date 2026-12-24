@@ -1,6 +1,7 @@
 # git-credential-sops
 
-A read-only Git credential helper and Cargo credential provider that serves credentials from files decrypted by
+A read-only Git credential helper, Cargo credential provider and Go `GOAUTH`
+command that serves credentials from files decrypted by
 SOPS-nix. It does not decrypt SOPS files itself and never writes credentials to
 `~/.git-credentials`.
 
@@ -72,6 +73,19 @@ requests. For `get`, the token is `Basic base64(user:secret)`, kept in memory fo
 one Cargo command. A missing or empty secret is reported as `not-found`.
 `login` and `logout` are not supported. Cargo only asks for a token to download
 from registries whose index requires authentication (`auth-required`).
+
+## Go `GOAUTH` command
+
+With `--go`, the binary is a `GOAUTH` command (`go help goauth`). Declare one
+command per URL, separated by `;`:
+
+```bash
+GOAUTH="git-credential-sops --go --url=https://proxy.example.test --username=example-user --secret=go-proxy-password"
+```
+
+It answers with a Basic `Authorization` header for that HTTPS URL and everything
+below it. When Go runs it again with a failing URL outside of `--url`, or when
+the secret is missing or empty, it prints nothing.
 
 ## Build and test
 

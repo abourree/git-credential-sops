@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
-use crate::{SecretError, read_secret};
+use crate::{SecretError, basic_auth, read_secret};
 
 pub(crate) fn run(input: impl BufRead, output: &mut impl Write) -> Result<(), String> {
     send(output, &json!({ "v": [1] }))?;
@@ -49,14 +49,17 @@ fn get(args: &Value) -> Value {
     };
 
     match read_secret(&secret_name) {
-        Ok(Some(password)) => json!({
-            "Ok": {
-                "kind": "get",
-                "token": format!("Basic {}", base64(format!("{username}:{password}").as_bytes())),
-                "cache": "session",
-                "operation_independent": true,
-            }
-        }),
+        Ok(Some(password)) => match basic_auth(&username, &password) {
+            Ok(token) => json!({
+                "Ok": {
+                    "kind": "get",
+                    "token": token,
+                    "cache": "session",
+                    "operation_independent": true,
+                }
+            }),
+            Err(message) => failure(&message),
+        },
         Ok(None) | Err(SecretError::Missing(_)) => json!({ "Err": { "kind": "not-found" } }),
         Err(SecretError::Invalid(message)) => failure(&message),
     }
@@ -81,54 +84,9 @@ fn parse_args(args: &Value) -> Result<(String, String), String> {
         }
     }
 
-    let (username, secret_name) = username.zip(secret_name).ok_or(USAGE)?;
-    if username.contains(':') {
-        return Err("the username of Basic authentication cannot contain ':'".to_owned());
-    }
-    Ok((username, secret_name))
+    Ok(username.zip(secret_name).ok_or(USAGE)?)
 }
 
 fn failure(message: &str) -> Value {
     json!({ "Err": { "kind": "other", "message": message, "caused-by": [] } })
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-
-    for chunk in bytes.chunks(3) {
-        let mut block = [0u8; 4];
-        block[1..=chunk.len()].copy_from_slice(chunk);
-        let value = u32::from_be_bytes(block);
-        for position in 0..4 {
-            if position <= chunk.len() {
-                let index = (value >> (18 - 6 * position)) & 0x3f;
-                encoded.push(char::from(ALPHABET[index as usize]));
-            } else {
-                encoded.push('=');
-            }
-        }
-    }
-    encoded
-}
-
-#[cfg(test)]
-mod tests {
-    use super::base64;
-
-    #[test]
-    fn base64_matches_the_rfc_4648_vectors() {
-        for (input, expected) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64(input.as_bytes()), expected, "input={input:?}");
-        }
-        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
-    }
 }
