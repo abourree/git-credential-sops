@@ -5,13 +5,14 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 pub fn run() -> Result<(), String> {
-    let (action, secret_name) = parse_args()?;
+    let (action, secret_name, allow_http) = parse_args()?;
 
     match action.as_str() {
         "get" => get_credentials(
             &mut io::stdin().lock(),
             &mut io::stdout().lock(),
             secret_name.as_deref(),
+            allow_http,
         ),
         "store" | "erase" => {
             // SOPS is the source of truth. Git's notifications must not write
@@ -24,40 +25,47 @@ pub fn run() -> Result<(), String> {
     }
 }
 
-fn parse_args() -> Result<(String, Option<String>), String> {
+fn parse_args() -> Result<(String, Option<String>, bool), String> {
     let mut action = None;
     let mut secret_name = None;
+    let mut allow_http = false;
 
     for arg in env::args().skip(1) {
         if let Some(name) = arg.strip_prefix("--secret=") {
             if secret_name.replace(name.to_owned()).is_some() {
                 return Err("--secret may only be specified once".to_owned());
             }
+        } else if arg == "--allow-http" {
+            allow_http = true;
         } else if matches!(arg.as_str(), "get" | "store" | "erase") {
             if action.replace(arg).is_some() {
                 return Err("expected one operation: get, store, or erase".to_owned());
             }
         } else {
-            return Err("expected --secret=NAME followed by get, store, or erase".to_owned());
+            return Err(
+                "expected --secret=NAME [--allow-http] followed by get, store, or erase".to_owned(),
+            );
         }
     }
 
     let action = action.ok_or_else(|| "expected one of: get, store, erase".to_owned())?;
-    Ok((action, secret_name))
+    Ok((action, secret_name, allow_http))
 }
 
 fn get_credentials(
     input: &mut impl BufRead,
     output: &mut impl Write,
     secret_name: Option<&str>,
+    allow_http: bool,
 ) -> Result<(), String> {
     let request =
         read_request(input).map_err(|_| "could not read credential request".to_owned())?;
 
-    if !request
-        .get("protocol")
-        .is_some_and(|protocol| protocol.eq_ignore_ascii_case("https"))
-    {
+    // Plain HTTP is opt-in: Git uses it to ask for HTTP proxy credentials.
+    if !request.get("protocol").is_some_and(|protocol| {
+        protocol.eq_ignore_ascii_case("https")
+            || (allow_http && protocol.eq_ignore_ascii_case("http"))
+    }) {
         return Ok(());
     }
 

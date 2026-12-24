@@ -32,7 +32,18 @@ impl Drop for TestDir {
 }
 
 fn run_helper(action: &str, config_home: &Path, secret_name: Option<&str>, input: &str) -> Output {
+    run_helper_with_flags(&[], action, config_home, secret_name, input)
+}
+
+fn run_helper_with_flags(
+    flags: &[&str],
+    action: &str,
+    config_home: &Path,
+    secret_name: Option<&str>,
+    input: &str,
+) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"));
+    command.args(flags);
     if let Some(secret_name) = secret_name {
         command.arg(format!("--secret={secret_name}"));
     }
@@ -107,6 +118,32 @@ fn get_does_not_read_a_secret_for_http_or_a_missing_host() {
     );
     assert!(missing_host.status.success());
     assert!(missing_host.stdout.is_empty());
+}
+
+#[test]
+fn allow_http_serves_http_and_https_requests_only() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "proxy-token", "proxy-password\n");
+
+    for (protocol, expected) in [
+        ("http", "password=proxy-password\n\n"),
+        ("https", "password=proxy-password\n\n"),
+        ("ftp", ""),
+    ] {
+        let output = run_helper_with_flags(
+            &["--allow-http"],
+            "get",
+            dir.path(),
+            Some("proxy-token"),
+            &format!("protocol={protocol}\nhost=proxy.example.test:8080\n\n"),
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("UTF-8 output"),
+            expected,
+            "protocol={protocol}"
+        );
+    }
 }
 
 #[test]

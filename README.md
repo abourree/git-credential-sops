@@ -8,7 +8,8 @@ SOPS-nix. It does not decrypt SOPS files itself and never writes credentials to
 
 Git invokes the helper with `get`, `store`, or `erase`:
 
-- `get` reads the request from standard input and, for HTTPS with a host,
+- `get` reads the request from standard input and, for HTTPS with a host (or
+  HTTP with `--allow-http`),
   returns the configured SOPS-nix secret as `password`. Git supplies `username`
   from its normal credential configuration.
 - `store` and `erase` consume their request and exit successfully without
@@ -17,7 +18,8 @@ Git invokes the helper with `get`, `store`, or `erase`:
 - Empty secrets return no credentials.
 
 The helper never writes credential values to its logs. Secret contents are read
-only for HTTPS `get` requests with a host and are sent to Git over the credential
+only for HTTPS `get` requests with a host (or HTTP ones with `--allow-http`) and
+are sent to Git over the credential
 helper protocol's standard output.
 
 ## Git configuration
@@ -39,6 +41,20 @@ decrypted secret to read. The secret file is
 filename, not an absolute path. The name must be a single filename, not a path.
 
 Each SOPS secret file contains only the corresponding raw token.
+
+## HTTP proxy credentials
+
+For a proxy such as `http://proxy.example.test:8080`, Git asks for credentials
+with `protocol=http`, which the helper ignores unless `--allow-http` is given:
+
+```text
+[credential "http://proxy.example.test:8080"]
+    username = example-user
+    helper = sops --secret=git-proxy-token --allow-http
+```
+
+The password then travels unencrypted to the proxy. Use this option only in a
+URL-specific `credential` section, never in a global helper.
 
 ## Build and test
 
