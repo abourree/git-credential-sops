@@ -1,6 +1,6 @@
 # git-credential-sops
 
-A read-only Git credential helper that serves credentials from files decrypted by
+A read-only Git credential helper and Cargo credential provider that serves credentials from files decrypted by
 SOPS-nix. It does not decrypt SOPS files itself and never writes credentials to
 `~/.git-credentials`.
 
@@ -56,9 +56,26 @@ with `protocol=http`, which the helper ignores unless `--allow-http` is given:
 The password then travels unencrypted to the proxy. Use this option only in a
 URL-specific `credential` section, never in a global helper.
 
+## Cargo credential provider
+
+The same binary is a Cargo
+[credential provider](https://doc.rust-lang.org/cargo/reference/credential-provider-protocol.html):
+
+```toml
+[registries.example]
+index = "sparse+https://registry.example.test/index/"
+credential-provider = ["git-credential-sops", "--username=example-user", "--secret=registry-password"]
+```
+
+Cargo starts it with `--cargo-plugin` and passes the two options in its JSON
+requests. For `get`, the token is `Basic base64(user:secret)`, kept in memory for
+one Cargo command. A missing or empty secret is reported as `not-found`.
+`login` and `logout` are not supported. Cargo only asks for a token to download
+from registries whose index requires authentication (`auth-required`).
+
 ## Build and test
 
-The Rust application has no third-party dependencies:
+The only third-party dependency is `serde_json`, for the Cargo protocol:
 
 ```bash
 cargo test

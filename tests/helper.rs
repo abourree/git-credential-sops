@@ -208,3 +208,108 @@ fn get_requires_a_secret_option_for_https_requests() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--secret=NAME"));
 }
+
+fn run_cargo_provider(config_home: &Path, requests: &[&str]) -> Vec<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_git-credential-sops"))
+        .arg("--cargo-plugin")
+        .env("XDG_CONFIG_HOME", config_home)
+        .env_remove("HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start credential provider");
+
+    let mut stdin = child.stdin.take().expect("child stdin");
+    for request in requests {
+        writeln!(stdin, "{request}").expect("write Cargo request");
+    }
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("wait for provider");
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout)
+        .expect("UTF-8 output")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn cargo_request(kind: &str, args: &str) -> String {
+    format!(
+        r#"{{"v":1,"registry":{{"index-url":"sparse+https://example.test/index/","name":"test"}},"kind":"{kind}","args":{args}}}"#
+    )
+}
+
+const ARGS: &str = r#"["--username=user","--secret=registry-token"]"#;
+
+#[test]
+fn cargo_get_returns_a_basic_token() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "registry-token", "fake-pass\n");
+
+    let lines = run_cargo_provider(dir.path(), &[&cargo_request("get", ARGS)]);
+
+    assert_eq!(lines[0], r#"{"v":[1]}"#);
+    assert_eq!(
+        lines[1],
+        r#"{"Ok":{"cache":"session","kind":"get","operation_independent":true,"token":"Basic dXNlcjpmYWtlLXBhc3M="}}"#
+    );
+}
+
+#[test]
+fn cargo_reports_a_missing_or_empty_secret_as_not_found() {
+    let dir = TestDir::new();
+    let request = cargo_request("get", ARGS);
+    let not_found = r#"{"Err":{"kind":"not-found"}}"#;
+
+    assert_eq!(run_cargo_provider(dir.path(), &[&request])[1], not_found);
+    write_secret(dir.path(), "registry-token", "\n");
+    assert_eq!(run_cargo_provider(dir.path(), &[&request])[1], not_found);
+}
+
+#[test]
+fn cargo_login_and_logout_never_modify_the_secret() {
+    let dir = TestDir::new();
+    let secret = write_secret(dir.path(), "registry-token", "fake-pass\n");
+
+    let lines = run_cargo_provider(
+        dir.path(),
+        &[
+            &cargo_request("login", ARGS),
+            &cargo_request("logout", ARGS),
+        ],
+    );
+
+    for line in &lines[1..] {
+        assert_eq!(line, r#"{"Err":{"kind":"operation-not-supported"}}"#);
+    }
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        fs::read_to_string(secret).expect("read fake secret"),
+        "fake-pass\n"
+    );
+}
+
+#[test]
+fn cargo_rejects_bad_requests_without_leaking_the_secret() {
+    let dir = TestDir::new();
+    write_secret(dir.path(), "registry-token", "fake-pass\n");
+
+    for request in [
+        cargo_request("get", "[]"),
+        cargo_request("get", r#"["--secret=registry-token"]"#),
+        cargo_request("get", r#"["--username=a:b","--secret=registry-token"]"#),
+        cargo_request("get", r#"["--username=user","--secret=../escape"]"#),
+        "not json".to_owned(),
+        r#"{"v":2,"kind":"get","args":[]}"#.to_owned(),
+    ] {
+        let lines = run_cargo_provider(dir.path(), &[&request]);
+        assert!(
+            lines[1].starts_with(r#"{"Err":{"caused-by":[],"kind":"other""#),
+            "{request}"
+        );
+        assert!(!lines[1].contains("fake-pass"));
+    }
+}

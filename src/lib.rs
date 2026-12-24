@@ -1,3 +1,5 @@
+mod cargo;
+
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -5,6 +7,10 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 pub fn run() -> Result<(), String> {
+    if env::args().nth(1).as_deref() == Some("--cargo-plugin") {
+        return cargo::run(io::stdin().lock(), &mut io::stdout().lock());
+    }
+
     let (action, secret_name, allow_http) = parse_args()?;
 
     match action.as_str() {
@@ -75,28 +81,53 @@ fn get_credentials(
 
     let secret_name =
         secret_name.ok_or_else(|| "missing required --secret=NAME helper option".to_owned())?;
-    let secret_file = secret_path(secret_name)?;
-
-    let secret = fs::read_to_string(&secret_file).map_err(|_| {
-        format!(
-            "could not read configured secret at {}",
-            secret_file.display()
-        )
-    })?;
-    let password = secret.trim_end_matches(['\r', '\n']);
-
     // Empty SOPS values are useful while a new account is being configured;
     // leave Git to its next helper or interactive prompt until it is filled.
-    if password.is_empty() {
+    let Some(password) = read_secret(secret_name).map_err(SecretError::into_message)? else {
         return Ok(());
-    }
-    if password.contains(['\r', '\n']) {
-        return Err("configured secret contains a line break".to_owned());
-    }
+    };
 
     writeln!(output, "password={password}")
         .and_then(|_| writeln!(output))
         .map_err(|_| "could not write credential response".to_owned())
+}
+
+pub(crate) enum SecretError {
+    Missing(String),
+    Invalid(String),
+}
+
+impl SecretError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Missing(message) | Self::Invalid(message) => message,
+        }
+    }
+}
+
+/// Reads a secret without its final line break; `None` if it is empty.
+pub(crate) fn read_secret(name: &str) -> Result<Option<String>, SecretError> {
+    let secret_file = secret_path(name).map_err(SecretError::Invalid)?;
+
+    let secret = fs::read_to_string(&secret_file).map_err(|error| {
+        let message = format!(
+            "could not read configured secret at {}",
+            secret_file.display()
+        );
+        if error.kind() == io::ErrorKind::NotFound {
+            SecretError::Missing(message)
+        } else {
+            SecretError::Invalid(message)
+        }
+    })?;
+    let value = secret.trim_end_matches(['\r', '\n']);
+
+    if value.contains(['\r', '\n']) {
+        return Err(SecretError::Invalid(
+            "configured secret contains a line break".to_owned(),
+        ));
+    }
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
 fn secret_path(name: &str) -> Result<PathBuf, String> {
