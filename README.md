@@ -116,3 +116,10 @@ cargo build --release
 ```
 
 The Nix flake exports the executable as `packages.x86_64-linux.default`.
+
+## License
+
+Copyright (C) 2026 Arnaud BOURRÉE <arnaud.bourree@gmail.com>.
+
+This project is licensed under the GNU General Public License v3.0 only. See
+[`LICENSE`](LICENSE) for the full text.

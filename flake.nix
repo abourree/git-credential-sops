@@ -18,6 +18,7 @@
 
         meta = {
           description = "Read-only Git credential helper backed by SOPS-nix runtime secrets";
+          license = pkgs.lib.licenses.gpl3Only;
           mainProgram = "git-credential-sops";
           platforms = [ system ];
         };

@@ -3,6 +3,8 @@ name = "git-credential-sops"
 version = "0.6.0"
 edition = "2024"
 description = "Read-only Git credential helper, Cargo, GOAUTH and Docker credential helper backed by runtime SOPS secrets"
+authors = ["Arnaud BOURRÉE <arnaud.bourree@gmail.com>"]
+license = "GPL-3.0-only"
 
 [dependencies]
 serde_json = "1.0.157"
